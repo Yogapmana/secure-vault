@@ -23,10 +23,19 @@ CREATE TABLE IF NOT EXISTS categories (
   UNIQUE(user_id, name)
 );
 
+-- 3. Create password_history table for version tracking
+CREATE TABLE IF NOT EXISTS password_history (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  password_id UUID REFERENCES passwords(id) ON DELETE CASCADE NOT NULL,
+  encrypted_password TEXT NOT NULL,
+  changed_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
 -- 3. Enable Row Level Security
 ALTER TABLE passwords ENABLE ROW LEVEL SECURITY;
 ALTER TABLE categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE password_history ENABLE ROW LEVEL SECURITY;
 
 -- 4. Drop existing policies if they exist (to avoid conflicts)
 DROP POLICY IF EXISTS "Users can view own profile" ON user_profiles;
@@ -85,12 +94,45 @@ CREATE POLICY "Users can delete own categories"
   ON categories FOR DELETE
   USING (auth.uid() = user_id);
 
--- 8. Create indexes for better performance
+-- 8. Create RLS Policies for password_history
+-- Note: password_history doesn't have user_id directly, so we check via passwords table
+CREATE POLICY "Users can view own password history"
+  ON password_history FOR SELECT
+  USING (
+    EXISTS (
+      SELECT 1 FROM passwords
+      WHERE passwords.id = password_history.password_id
+      AND passwords.user_id = auth.uid()
+    )
+  );
+
+CREATE POLICY "Users can insert own password history"
+  ON password_history FOR INSERT
+  WITH CHECK (
+    EXISTS (
+      SELECT 1 FROM passwords
+      WHERE passwords.id = password_history.password_id
+      AND passwords.user_id = auth.uid()
+    )
+  );
+
+CREATE POLICY "Users can delete own password history"
+  ON password_history FOR DELETE
+  USING (
+    EXISTS (
+      SELECT 1 FROM passwords
+      WHERE passwords.id = password_history.password_id
+      AND passwords.user_id = auth.uid()
+    )
+  );
+
+-- 9. Create indexes for better performance
 CREATE INDEX IF NOT EXISTS idx_passwords_user_id ON passwords(user_id);
 CREATE INDEX IF NOT EXISTS idx_categories_user_id ON categories(user_id);
 CREATE INDEX IF NOT EXISTS idx_passwords_category ON passwords(category);
+CREATE INDEX IF NOT EXISTS idx_password_history_password_id ON password_history(password_id);
 
--- 9. Create updated_at trigger (with secure search_path)
+-- 10. Create updated_at trigger (with secure search_path)
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER
 SECURITY DEFINER

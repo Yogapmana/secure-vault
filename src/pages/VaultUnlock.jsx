@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { Lock, Eye, EyeOff, Shield } from "lucide-react";
+import SetMasterPassword from "./SetMasterPassword";
 
 export default function VaultUnlock({ session, onUnlock }) {
   const [masterPassword, setMasterPassword] = useState("");
@@ -19,9 +20,14 @@ export default function VaultUnlock({ session, onUnlock }) {
         .single();
 
       if (error) {
-        console.error("Error checking master password:", error);
-        setError("Failed to verify vault setup. Please try again.");
-        setHasMasterPassword(false);
+        // If no profile exists, show set master password screen
+        if (error.code === "PGRST116") {
+          setHasMasterPassword(false);
+        } else {
+          console.error("Error checking master password:", error);
+          setError("Failed to verify vault setup. Please try again.");
+          setHasMasterPassword(false);
+        }
       } else {
         setHasMasterPassword(!!data?.master_password_hash);
       }
@@ -29,6 +35,32 @@ export default function VaultUnlock({ session, onUnlock }) {
 
     checkMasterPasswordSetup();
   }, [session.user.id]);
+
+  const handleMasterPasswordSet = (password) => {
+    // Master password was just set, now unlock
+    onUnlock(password);
+  };
+
+  // Show set master password screen if no profile exists
+  if (hasMasterPassword === false) {
+    return (
+      <SetMasterPassword
+        session={session}
+        onComplete={handleMasterPasswordSet}
+      />
+    );
+  }
+
+  if (hasMasterPassword === null) {
+    return (
+      <div className="min-h-screen bg-linear-to-br from-gray-900 via-purple-900 to-gray-900 flex items-center justify-center p-4">
+        <div className="text-center">
+          <div className="w-16 h-16 border-4 border-purple-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
+          <p className="text-gray-400">Loading vault...</p>
+        </div>
+      </div>
+    );
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -39,10 +71,12 @@ export default function VaultUnlock({ session, onUnlock }) {
       // Create hash from entered password
       const hashBuffer = await crypto.subtle.digest(
         "SHA-256",
-        new TextEncoder().encode(masterPassword)
+        new TextEncoder().encode(masterPassword),
       );
       const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const enteredPasswordHash = hashArray.map(b => b.toString(16).padStart(2, "0")).join("");
+      const enteredPasswordHash = hashArray
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
 
       // Fetch stored hash from database
       const { data, error } = await supabase
@@ -68,36 +102,6 @@ export default function VaultUnlock({ session, onUnlock }) {
       setLoading(false);
     }
   };
-
-  if (hasMasterPassword === null) {
-    return (
-      <div className="min-h-screen bg-linear-to-br from-gray-900 via-purple-900 to-gray-900 flex items-center justify-center p-4">
-        <div className="text-center">
-          <div className="w-16 h-16 border-4 border-purple-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-gray-400">Loading vault...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (hasMasterPassword === false) {
-    return (
-      <div className="min-h-screen bg-linear-to-br from-gray-900 via-purple-900 to-gray-900 flex items-center justify-center p-4">
-        <div className="bg-gray-800 border border-gray-700 rounded-2xl shadow-2xl p-8 w-full max-w-md text-center">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-red-600 rounded-full mb-4">
-            <Shield size={32} className="text-white" />
-          </div>
-          <h1 className="text-3xl font-bold text-white mb-2">Vault Error</h1>
-          <p className="text-gray-400 mb-6">
-            Master password not configured for this account.
-          </p>
-          <p className="text-gray-500 text-sm">
-            Please contact support or create a new account.
-          </p>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-linear-to-br from-gray-900 via-purple-900 to-gray-900 flex items-center justify-center p-4">

@@ -15,9 +15,12 @@ A secure, client-side encrypted password manager with zero-knowledge architectur
 - ✅ Password generator with configurable options (length, character types)
 - ✅ One-click clipboard copy for credentials
 - ✅ Search and filter across all passwords
-- ✅ Category organization (Social Media, Work, Finance, etc.)
+- ✅ Custom category management (create, edit, delete)
 - ✅ Real-time cloud sync across devices
 - ✅ Lock/unlock vault without logging out
+- ✅ Import/Export passwords (CSV format)
+- ✅ Password history & version tracking
+- ✅ Two-Factor Authentication (2FA) with TOTP
 
 ### 📝 Password Fields
 Each password entry includes:
@@ -96,7 +99,11 @@ Visit `http://localhost:5173`
 secure-vault/
 ├── src/
 │   ├── components/
-│   │   └── PasswordGenerator.jsx    # Password generator tool
+│   │   ├── PasswordGenerator.jsx    # Password generator tool
+│   │   ├── CategoriesManager.jsx    # Custom category management
+│   │   ├── ImportExport.jsx         # CSV import/export
+│   │   ├── PasswordHistory.jsx      # Password version history
+│   │   └── TwoFactorAuth.jsx        # 2FA with TOTP
 │   ├── pages/
 │   │   ├── Auth.jsx                 # Login/Register
 │   │   ├── Dashboard.jsx            # Main vault interface
@@ -154,11 +161,11 @@ secure-vault/
 - [x] Search functionality
 - [x] Real-time cloud sync
 
-### V2 (Next)
-- [ ] Two-Factor Authentication (2FA) with TOTP
-- [ ] Custom user-defined categories
-- [ ] Import/Export passwords (CSV)
-- [ ] Password history/versions
+### V2 ✅ COMPLETE
+- [x] Two-Factor Authentication (2FA) with TOTP
+- [x] Custom user-defined categories
+- [x] Import/Export passwords (CSV)
+- [x] Password history/versions
 
 ### V3 (Future)
 - [ ] Password breach detection (Have I Been Pwned API)

@@ -14,8 +14,14 @@ import {
   Search,
   Folder,
   Sparkles,
+  History,
+  Settings,
 } from "lucide-react";
 import PasswordGenerator from "../components/PasswordGenerator";
+import CategoriesManager from "../components/CategoriesManager";
+import ImportExport from "../components/ImportExport";
+import PasswordHistory from "../components/PasswordHistory";
+import TwoFactorAuth from "../components/TwoFactorAuth";
 
 export default function Dashboard({ session, masterPassword }) {
   const [vaultItems, setVaultItems] = useState([]);
@@ -40,6 +46,8 @@ export default function Dashboard({ session, masterPassword }) {
   const [showPasswordId, setShowPasswordId] = useState(null);
   const [showGenerator, setShowGenerator] = useState(false);
   const [copiedField, setCopiedField] = useState(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyItemId, setHistoryItemId] = useState(null);
 
   // Fetch passwords and categories
   const fetchData = async () => {
@@ -76,7 +84,7 @@ export default function Dashboard({ session, masterPassword }) {
         },
         () => {
           fetchData();
-        }
+        },
       )
       .subscribe();
 
@@ -92,7 +100,8 @@ export default function Dashboard({ session, masterPassword }) {
       item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (item.username &&
         item.username.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (item.site_url && item.site_url.toLowerCase().includes(searchQuery.toLowerCase()));
+      (item.site_url &&
+        item.site_url.toLowerCase().includes(searchQuery.toLowerCase()));
 
     const matchesCategory =
       selectedCategory === "All" || item.category === selectedCategory;
@@ -109,6 +118,16 @@ export default function Dashboard({ session, masterPassword }) {
       const encrypted = await encryptData(formData.password, masterPassword);
 
       if (editingId) {
+        // Get current password and save to history before updating
+        const currentItem = vaultItems.find((item) => item.id === editingId);
+        if (currentItem) {
+          await supabase.from("password_history").insert({
+            password_id: editingId,
+            encrypted_password: currentItem.encrypted_password,
+            changed_at: new Date().toISOString(),
+          });
+        }
+
         // Update existing
         const { error } = await supabase
           .from("passwords")
@@ -154,7 +173,7 @@ export default function Dashboard({ session, masterPassword }) {
     try {
       const decrypted = await decryptData(
         item.encrypted_password,
-        masterPassword
+        masterPassword,
       );
       setFormData({
         title: item.title,
@@ -220,26 +239,38 @@ export default function Dashboard({ session, masterPassword }) {
   return (
     <div className="max-w-6xl mx-auto p-6">
       {/* Header Section */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-col md:flex-row items-start md:items-center justify-between mb-6 gap-4">
         <h1 className="text-3xl font-bold text-white flex items-center gap-3">
           <Key className="text-purple-500" /> My Secure Vault
         </h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <TwoFactorAuth session={session} />
+          <ImportExport
+            session={session}
+            masterPassword={masterPassword}
+            vaultItems={vaultItems}
+            onImportSuccess={fetchData}
+          />
+          <CategoriesManager
+            session={session}
+            categories={categories}
+            onCategoriesChange={fetchData}
+          />
           <button
             onClick={() => setShowGenerator(!showGenerator)}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg font-semibold flex items-center gap-2 transition-colors"
+            className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg font-semibold flex items-center gap-2 transition-colors text-sm"
           >
-            <Sparkles size={18} />
-            Generate Password
+            <Sparkles size={16} />
+            Generate
           </button>
           <button
             onClick={() => {
               resetForm();
               setShowForm(!showForm);
             }}
-            className="bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-lg font-semibold flex items-center gap-2 transition-colors"
+            className="bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-lg font-semibold flex items-center gap-2 transition-colors text-sm"
           >
-            <Plus size={18} />
+            <Plus size={16} />
             Add New
           </button>
         </div>
@@ -362,13 +393,15 @@ export default function Dashboard({ session, masterPassword }) {
               }
               className="bg-gray-900 border border-gray-600 text-white px-4 py-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
             >
-              <option value="General">General</option>
-              <option value="Social Media">Social Media</option>
-              <option value="Work">Work</option>
-              <option value="Finance">Finance</option>
-              <option value="Shopping">Shopping</option>
-              <option value="Entertainment">Entertainment</option>
-              <option value="Other">Other</option>
+              {categories.length === 0 ? (
+                <option value="General">General</option>
+              ) : (
+                categories.map((cat) => (
+                  <option key={cat.id} value={cat.name}>
+                    {cat.name}
+                  </option>
+                ))
+              )}
             </select>
           </div>
           <textarea
@@ -426,10 +459,27 @@ export default function Dashboard({ session, masterPassword }) {
               copiedField={copiedField}
               onEdit={() => handleEdit(item)}
               onDelete={() => handleDelete(item.id)}
+              onViewHistory={() => {
+                setHistoryItemId(item.id);
+                setShowHistory(true);
+              }}
             />
           ))
         )}
       </div>
+
+      {/* Password History Modal */}
+      {showHistory && (
+        <PasswordHistory
+          masterPassword={masterPassword}
+          passwordId={historyItemId}
+          isOpen={showHistory}
+          onClose={() => {
+            setShowHistory(false);
+            setHistoryItemId(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -444,16 +494,20 @@ function VaultItem({
   copiedField,
   onEdit,
   onDelete,
+  onViewHistory,
 }) {
   const [decryptedPassword, setDecryptedPassword] = useState("");
   const [decrypting, setDecrypting] = useState(false);
 
   const handleDecrypt = async () => {
     if (!showPassword || decryptedPassword) return;
-    
+
     setDecrypting(true);
     try {
-      const decrypted = await decryptData(item.encrypted_password, masterPassword);
+      const decrypted = await decryptData(
+        item.encrypted_password,
+        masterPassword,
+      );
       setDecryptedPassword(decrypted);
     } catch (err) {
       console.error("Decryption failed:", err);
@@ -515,6 +569,13 @@ function VaultItem({
         </div>
         <div className="flex gap-1">
           <button
+            onClick={onViewHistory}
+            className="p-2 text-gray-400 hover:text-purple-500 hover:bg-gray-700 rounded-lg transition-colors"
+            title="View History"
+          >
+            <History size={18} />
+          </button>
+          <button
             onClick={onEdit}
             className="p-2 text-gray-400 hover:text-blue-500 hover:bg-gray-700 rounded-lg transition-colors"
             title="Edit"
@@ -538,8 +599,8 @@ function VaultItem({
             {decrypting
               ? "Decrypting..."
               : showPassword
-              ? decryptedPassword
-              : "••••••••••••"}
+                ? decryptedPassword
+                : "••••••••••••"}
           </span>
         </div>
         <div className="flex gap-1">
@@ -566,9 +627,7 @@ function VaultItem({
       </div>
 
       {item.notes && (
-        <p className="text-gray-500 text-sm mt-3 italic">
-          Note: {item.notes}
-        </p>
+        <p className="text-gray-500 text-sm mt-3 italic">Note: {item.notes}</p>
       )}
 
       <p className="text-gray-600 text-xs mt-2">
