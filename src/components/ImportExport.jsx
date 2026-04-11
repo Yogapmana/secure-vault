@@ -1,9 +1,21 @@
 import { useState } from "react";
-import { Upload, Download, X, FileSpreadsheet, CheckCircle, AlertCircle } from "lucide-react";
+import {
+  Upload,
+  Download,
+  X,
+  FileSpreadsheet,
+  CheckCircle,
+  AlertCircle,
+} from "lucide-react";
 import { encryptData, decryptData } from "../lib/crypto";
 import { supabase } from "../lib/supabaseClient";
 
-export default function ImportExport({ session, masterPassword, vaultItems, onImportSuccess }) {
+export default function ImportExport({
+  session,
+  masterKeyMaterial,
+  vaultItems,
+  onImportSuccess,
+}) {
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("export");
   const [loading, setLoading] = useState(false);
@@ -32,7 +44,7 @@ export default function ImportExport({ session, masterPassword, vaultItems, onIm
         try {
           decryptedPassword = await decryptData(
             item.encrypted_password,
-            masterPassword
+            masterKeyMaterial,
           );
         } catch {
           console.error("Failed to decrypt:", item.title);
@@ -58,7 +70,7 @@ export default function ImportExport({ session, masterPassword, vaultItems, onIm
             escapeField(item.category),
             escapeField(item.notes),
             escapeField(item.created_at),
-          ].join(",")
+          ].join(","),
         );
       }
 
@@ -72,7 +84,10 @@ export default function ImportExport({ session, masterPassword, vaultItems, onIm
       link.click();
       URL.revokeObjectURL(url);
 
-      setStatus({ type: "success", message: `Exported ${vaultItems.length} passwords successfully!` });
+      setStatus({
+        type: "success",
+        message: `Exported ${vaultItems.length} passwords successfully!`,
+      });
     } catch (err) {
       console.error("Export error:", err);
       setStatus({ type: "error", message: "Failed to export passwords" });
@@ -188,7 +203,7 @@ export default function ImportExport({ session, masterPassword, vaultItems, onIm
         }
 
         try {
-          const encrypted = await encryptData(password, masterPassword);
+          const encrypted = await encryptData(password, masterKeyMaterial);
 
           const { error } = await supabase.from("passwords").insert({
             user_id: session.user.id,
@@ -262,7 +277,9 @@ export default function ImportExport({ session, masterPassword, vaultItems, onIm
             <div className="flex justify-between items-center p-6 border-b border-gray-700">
               <h2 className="text-xl font-bold text-white flex items-center gap-2">
                 <FileSpreadsheet size={24} className="text-purple-500" />
-                {activeTab === "export" ? "Export Passwords" : "Import Passwords"}
+                {activeTab === "export"
+                  ? "Export Passwords"
+                  : "Import Passwords"}
               </h2>
               <button
                 onClick={() => {
@@ -308,10 +325,16 @@ export default function ImportExport({ session, masterPassword, vaultItems, onIm
               {activeTab === "export" ? (
                 <div>
                   <div className="bg-gray-900 border border-gray-700 rounded-lg p-4 mb-4">
-                    <h3 className="text-white font-semibold mb-2">Export Your Vault</h3>
+                    <h3 className="text-white font-semibold mb-2">
+                      Export Your Vault
+                    </h3>
                     <p className="text-gray-400 text-sm mb-3">
-                      All {vaultItems.length} passwords will be decrypted and exported to a CSV file.
-                      <span className="text-yellow-400 font-semibold"> Keep this file secure!</span>
+                      All {vaultItems.length} passwords will be decrypted and
+                      exported to a CSV file.
+                      <span className="text-yellow-400 font-semibold">
+                        {" "}
+                        Keep this file secure!
+                      </span>
                     </p>
                     <button
                       onClick={handleExport}
@@ -326,9 +349,12 @@ export default function ImportExport({ session, masterPassword, vaultItems, onIm
               ) : (
                 <div>
                   <div className="bg-gray-900 border border-gray-700 rounded-lg p-4 mb-4">
-                    <h3 className="text-white font-semibold mb-2">Import from CSV</h3>
+                    <h3 className="text-white font-semibold mb-2">
+                      Import from CSV
+                    </h3>
                     <p className="text-gray-400 text-sm mb-3">
-                      Upload a CSV file with columns: Title, Username, Password, URL, Category, Notes
+                      Upload a CSV file with columns: Title, Username, Password,
+                      URL, Category, Notes
                     </p>
                     <label className="block">
                       <input
@@ -353,8 +379,13 @@ export default function ImportExport({ session, masterPassword, vaultItems, onIm
                       </p>
                       <div className="bg-gray-800 rounded p-3 max-h-40 overflow-y-auto">
                         {importPreview.data.slice(0, 3).map((row, i) => (
-                          <div key={i} className="text-gray-300 text-xs py-1 border-b border-gray-700 last:border-0">
-                            <strong>{row.title || row.name || "Untitled"}</strong>
+                          <div
+                            key={i}
+                            className="text-gray-300 text-xs py-1 border-b border-gray-700 last:border-0"
+                          >
+                            <strong>
+                              {row.title || row.name || "Untitled"}
+                            </strong>
                             {row.username && ` - ${row.username}`}
                           </div>
                         ))}
@@ -365,7 +396,9 @@ export default function ImportExport({ session, masterPassword, vaultItems, onIm
                         className="w-full mt-3 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-600 text-white py-3 rounded-lg font-semibold flex items-center justify-center gap-2 transition-colors"
                       >
                         <CheckCircle size={18} />
-                        {loading ? "Importing..." : `Import ${importPreview.totalRows} Passwords`}
+                        {loading
+                          ? "Importing..."
+                          : `Import ${importPreview.totalRows} Passwords`}
                       </button>
                     </div>
                   )}

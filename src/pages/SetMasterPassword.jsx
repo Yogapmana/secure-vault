@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { Lock, Eye, EyeOff, Shield, CheckCircle } from "lucide-react";
+import {
+  generateVerificationSalt,
+  hashMasterPasswordForVerification,
+} from "../lib/crypto";
+import { Lock, Eye, EyeOff, Shield, CheckCircle, LogOut } from "lucide-react";
 
 export default function SetMasterPassword({ session, onComplete }) {
   const [masterPassword, setMasterPassword] = useState("");
@@ -8,6 +12,10 @@ export default function SetMasterPassword({ session, onComplete }) {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  const handleBackToLogin = async () => {
+    await supabase.auth.signOut();
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -24,37 +32,29 @@ export default function SetMasterPassword({ session, onComplete }) {
 
     setLoading(true);
     try {
-      console.log("Setting master password for user:", session.user.id);
-
-      // Create hash from master password
-      const hashBuffer = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(masterPassword)
+      // Derive a salted PBKDF2 verification hash — replaces bare SHA-256
+      const saltBase64 = generateVerificationSalt();
+      const masterPasswordHash = await hashMasterPasswordForVerification(
+        masterPassword,
+        saltBase64,
       );
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const masterPasswordHash = hashArray
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
 
-      console.log("Attempting to insert into user_profiles...");
-
-      // Store in user_profiles
+      // Store both the hash and its salt in user_profiles
       const { error } = await supabase.from("user_profiles").insert({
         user_id: session.user.id,
         master_password_hash: masterPasswordHash,
+        master_password_salt: saltBase64,
       });
 
       if (error) {
-        console.error("Database error:", error);
         throw error;
       }
 
-      console.log("Master password set successfully!");
       onComplete(masterPassword);
     } catch (err) {
-      console.error("Set master password error:", err);
-      // Show actual error for debugging
-      setError(`Failed to set master password: ${err.message || "Unknown error"}`);
+      setError(
+        `Failed to set master password: ${err.message || "Unknown error"}`,
+      );
     } finally {
       setLoading(false);
     }
@@ -142,6 +142,16 @@ export default function SetMasterPassword({ session, onComplete }) {
           >
             <Shield size={18} />
             {loading ? "Setting up..." : "Secure My Vault"}
+          </button>
+
+          {/* Back to Login */}
+          <button
+            type="button"
+            onClick={handleBackToLogin}
+            className="w-full mt-2 text-gray-400 hover:text-white text-sm flex items-center justify-center gap-2 py-2 rounded-lg hover:bg-gray-700 transition-colors"
+          >
+            <LogOut size={15} />
+            Back to Login
           </button>
         </form>
 

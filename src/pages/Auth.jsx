@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import {
+  generateVerificationSalt,
+  hashMasterPasswordForVerification,
+} from "../lib/crypto";
+import {
   Lock,
   Mail,
   UserPlus,
@@ -80,30 +84,24 @@ export default function Auth() {
 
         // If account created successfully, store master password hash
         if (authData.user) {
-          // Create verification hash from master password
-          const hashBuffer = await crypto.subtle.digest(
-            "SHA-256",
-            new TextEncoder().encode(masterPassword),
+          // Derive a salted PBKDF2 verification hash (replaces bare SHA-256)
+          const saltBase64 = generateVerificationSalt();
+          const masterPasswordHash = await hashMasterPasswordForVerification(
+            masterPassword,
+            saltBase64,
           );
-          const hashArray = Array.from(new Uint8Array(hashBuffer));
-          const masterPasswordHash = hashArray
-            .map((b) => b.toString(16).padStart(2, "0"))
-            .join("");
 
-          // Store the hash in user_profiles table
+          // Store both the hash and its salt in user_profiles table
           const { error: profileError } = await supabase
             .from("user_profiles")
             .insert({
               user_id: authData.user.id,
               master_password_hash: masterPasswordHash,
+              master_password_salt: saltBase64,
             });
 
           if (profileError) {
-            console.error(
-              "Failed to store master password hash:",
-              profileError,
-            );
-            // Note: Account is created but profile failed
+            // Account created but profile insert failed silently
           }
         }
 
@@ -178,8 +176,7 @@ export default function Auth() {
 
       // MFA verified - proceed to vault unlock
       setMfaRequired(false);
-    } catch (err) {
-      console.error("MFA verification error:", err);
+    } catch {
       setError("Invalid TOTP code. Please try again.");
 
       // Re-challenge for next attempt
@@ -188,8 +185,8 @@ export default function Auth() {
           factorId: mfaFactorId,
         });
         if (challengeData) setMfaChallengeId(challengeData.id);
-      } catch (rechallengeErr) {
-        console.error("Re-challenge failed:", rechallengeErr);
+      } catch {
+        // Re-challenge failed silently
       }
     } finally {
       setMfaLoading(false);

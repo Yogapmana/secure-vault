@@ -23,7 +23,7 @@ import ImportExport from "../components/ImportExport";
 import PasswordHistory from "../components/PasswordHistory";
 import TwoFactorAuth from "../components/TwoFactorAuth";
 
-export default function Dashboard({ session, masterPassword }) {
+export default function Dashboard({ session, masterKeyMaterial }) {
   const [vaultItems, setVaultItems] = useState([]);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -61,11 +61,17 @@ export default function Dashboard({ session, masterPassword }) {
       .select("*")
       .order("created_at", { ascending: true });
 
-    if (passError) console.error("Error fetching passwords:", passError);
-    else setVaultItems(passwords);
+    if (passError) {
+      // Failed to fetch passwords
+    } else {
+      setVaultItems(passwords);
+    }
 
-    if (catError) console.error("Error fetching categories:", catError);
-    else setCategories(cats || []);
+    if (catError) {
+      // Failed to fetch categories
+    } else {
+      setCategories(cats || []);
+    }
   };
 
   useEffect(() => {
@@ -115,7 +121,7 @@ export default function Dashboard({ session, masterPassword }) {
     setLoading(true);
 
     try {
-      const encrypted = await encryptData(formData.password, masterPassword);
+      const encrypted = await encryptData(formData.password, masterKeyMaterial);
 
       if (editingId) {
         // Get current password and save to history before updating
@@ -160,9 +166,8 @@ export default function Dashboard({ session, masterPassword }) {
 
       resetForm();
       fetchData();
-    } catch (error) {
-      console.error("Error saving password:", error);
-      alert("Failed to save password: " + error.message);
+    } catch {
+      alert("Failed to save password");
     } finally {
       setLoading(false);
     }
@@ -173,7 +178,7 @@ export default function Dashboard({ session, masterPassword }) {
     try {
       const decrypted = await decryptData(
         item.encrypted_password,
-        masterPassword,
+        masterKeyMaterial,
       );
       setFormData({
         title: item.title,
@@ -247,7 +252,7 @@ export default function Dashboard({ session, masterPassword }) {
           <TwoFactorAuth session={session} />
           <ImportExport
             session={session}
-            masterPassword={masterPassword}
+            masterKeyMaterial={masterKeyMaterial}
             vaultItems={vaultItems}
             onImportSuccess={fetchData}
           />
@@ -450,7 +455,7 @@ export default function Dashboard({ session, masterPassword }) {
             <VaultItem
               key={item.id}
               item={item}
-              masterPassword={masterPassword}
+              masterKeyMaterial={masterKeyMaterial}
               showPassword={showPasswordId === item.id}
               onTogglePassword={() =>
                 setShowPasswordId(showPasswordId === item.id ? null : item.id)
@@ -471,7 +476,7 @@ export default function Dashboard({ session, masterPassword }) {
       {/* Password History Modal */}
       {showHistory && (
         <PasswordHistory
-          masterPassword={masterPassword}
+          masterKeyMaterial={masterKeyMaterial}
           passwordId={historyItemId}
           isOpen={showHistory}
           onClose={() => {
@@ -487,7 +492,7 @@ export default function Dashboard({ session, masterPassword }) {
 // Vault Item Component
 function VaultItem({
   item,
-  masterPassword,
+  masterKeyMaterial,
   showPassword,
   onTogglePassword,
   onCopy,
@@ -506,7 +511,7 @@ function VaultItem({
     try {
       const decrypted = await decryptData(
         item.encrypted_password,
-        masterPassword,
+        masterKeyMaterial,
       );
       setDecryptedPassword(decrypted);
     } catch (err) {
@@ -525,7 +530,7 @@ function VaultItem({
       setDecrypting(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showPassword, item.encrypted_password, masterPassword]);
+  }, [showPassword, item.encrypted_password, masterKeyMaterial]);
 
   return (
     <div className="bg-gray-800 border border-gray-700 rounded-xl p-5 hover:border-gray-600 transition-colors">
@@ -553,7 +558,7 @@ function VaultItem({
               )}
             </div>
           )}
-          {item.site_url && (
+          {item.site_url && !item.site_url.toLowerCase().startsWith("javascript:") && (
             <p className="text-gray-400 text-sm mb-1">
               URL:{" "}
               <a

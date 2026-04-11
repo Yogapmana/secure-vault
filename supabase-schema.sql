@@ -6,12 +6,28 @@
 CREATE TABLE IF NOT EXISTS user_profiles (
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE PRIMARY KEY,
   master_password_hash TEXT NOT NULL,
+  master_password_salt TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- 2. Add missing columns to passwords table (if they don't exist)
 ALTER TABLE passwords ADD COLUMN IF NOT EXISTS notes TEXT;
 ALTER TABLE passwords ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+-- MIGRATION: PBKDF2 verification-hash upgrade (replaces bare SHA-256)
+-- This column stores the per-user random salt used by PBKDF2-HMAC-SHA256
+-- (100 000 iterations, 256-bit output) when hashing the master password for
+-- verification purposes.  It is NOT the same salt used for AES-GCM encryption
+-- of vault items — each vault item still generates its own independent salt.
+--
+-- Upgrade path for existing rows:
+--   Rows where master_password_salt IS NULL were created before this migration
+--   and their master_password_hash is a plain hex-encoded SHA-256 digest.
+--   Those users MUST reset their master password (re-register or contact
+--   support) before they can unlock their vault.  The application enforces
+--   this guard in VaultUnlock.jsx: if no salt is present the unlock is
+--   blocked with an instructional error message.
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS master_password_salt TEXT;
 
 -- 2. Create categories table (if it doesn't exist)
 CREATE TABLE IF NOT EXISTS categories (

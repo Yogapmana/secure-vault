@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { supabase } from "./lib/supabaseClient";
+import { importMasterKey } from "./lib/crypto";
 import Auth from "./pages/Auth";
 import Dashboard from "./pages/Dashboard";
 import VaultUnlock from "./pages/VaultUnlock";
@@ -7,7 +8,7 @@ import { Lock, LogOut } from "lucide-react";
 
 function App() {
   const [session, setSession] = useState(null);
-  const [masterPassword, setMasterPassword] = useState("");
+  const [masterKeyMaterial, setMasterKeyMaterial] = useState(null);
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
 
   useEffect(() => {
@@ -31,13 +32,17 @@ function App() {
   }
 
   if (!vaultUnlocked) {
-    return <VaultUnlock 
-      session={session}
-      onUnlock={(password) => {
-        setMasterPassword(password);
-        setVaultUnlocked(true);
-      }} 
-    />;
+    return (
+      <VaultUnlock
+        session={session}
+        onUnlock={async (password) => {
+          const key = await importMasterKey(password);
+          setMasterKeyMaterial(key);
+          setVaultUnlocked(true);
+          // 'password' string falls out of scope and can be GC'd
+        }}
+      />
+    );
   }
 
   return (
@@ -48,7 +53,7 @@ function App() {
           <span className="text-gray-300 text-sm">{session.user.email}</span>
           <button
             onClick={() => {
-              setMasterPassword("");
+              setMasterKeyMaterial(null);
               setVaultUnlocked(false);
             }}
             className="bg-gray-700 hover:bg-gray-600 text-white px-3 py-2 rounded transition-colors flex items-center gap-2"
@@ -59,7 +64,7 @@ function App() {
           </button>
           <button
             onClick={() => {
-              setMasterPassword("");
+              setMasterKeyMaterial(null);
               setVaultUnlocked(false);
               supabase.auth.signOut();
             }}
@@ -73,9 +78,9 @@ function App() {
       </header>
       <Dashboard
         session={session}
-        masterPassword={masterPassword}
+        masterKeyMaterial={masterKeyMaterial}
         onLock={() => {
-          setMasterPassword("");
+          setMasterKeyMaterial(null);
           setVaultUnlocked(false);
         }}
       />

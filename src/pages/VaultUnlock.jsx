@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { Lock, Eye, EyeOff, Shield } from "lucide-react";
+import { Lock, Eye, EyeOff, Shield, LogOut } from "lucide-react";
 import SetMasterPassword from "./SetMasterPassword";
 
 export default function VaultUnlock({ session, onUnlock }) {
@@ -8,25 +8,29 @@ export default function VaultUnlock({ session, onUnlock }) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [hasMasterPassword, setHasMasterPassword] = useState(null); // null = checking
+  const [hasMasterPassword, setHasMasterPassword] = useState(null);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
 
   // Check if user has a master password hash stored
   useEffect(() => {
     const checkMasterPasswordSetup = async () => {
       const { data, error } = await supabase
         .from("user_profiles")
-        .select("master_password_hash")
+        .select("master_password_hash") // salt is only needed at unlock time
         .eq("user_id", session.user.id)
         .single();
 
       if (error) {
-        // If no profile exists, show set master password screen
         if (error.code === "PGRST116") {
+          // No profile row at all — user needs to set a master password
           setHasMasterPassword(false);
         } else {
-          console.error("Error checking master password:", error);
+          // Any other error (e.g. missing column, network issue):
+          // show an error but do NOT redirect to SetMasterPassword
           setError("Failed to verify vault setup. Please try again.");
-          setHasMasterPassword(false);
+          // leave hasMasterPassword as null → loading screen stays visible
+          // with the error message shown below it
         }
       } else {
         setHasMasterPassword(!!data?.master_password_hash);
@@ -40,6 +44,22 @@ export default function VaultUnlock({ session, onUnlock }) {
     // Master password was just set, now unlock
     onUnlock(password);
   };
+
+  // Countdown timer for lockout
+  useEffect(() => {
+    if (lockoutSeconds > 0) {
+      const timer = setInterval(() => {
+        setLockoutSeconds((prev) => {
+          if (prev <= 1) {
+            setFailedAttempts(0);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+      return () => clearInterval(timer);
+    }
+  }, [lockoutSeconds]);
 
   // Show set master password screen if no profile exists
   if (hasMasterPassword === false) {
@@ -55,29 +75,46 @@ export default function VaultUnlock({ session, onUnlock }) {
     return (
       <div className="min-h-screen bg-linear-to-br from-gray-900 via-purple-900 to-gray-900 flex items-center justify-center p-4">
         <div className="text-center">
-          <div className="w-16 h-16 border-4 border-purple-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-gray-400">Loading vault...</p>
+          {error ? (
+            <>
+              <div className="bg-red-900/20 border border-red-700/50 rounded-lg p-4 mb-4 max-w-sm">
+                <p className="text-red-300 text-sm">{error}</p>
+              </div>
+              <button
+                onClick={() => supabase.auth.signOut()}
+                className="text-gray-400 hover:text-white text-sm underline transition-colors"
+              >
+                Back to Login
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="w-16 h-16 border-4 border-purple-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
+              <p className="text-gray-400">Loading vault...</p>
+            </>
+          )}
         </div>
       </div>
     );
   }
 
+  const handleBackToLogin = async () => {
+    await supabase.auth.signOut();
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
+
+    // Check if locked out
+    if (lockoutSeconds > 0) {
+      setError(`Too many failed attempts. Wait ${lockoutSeconds}s to try again.`);
+      return;
+    }
+
     setLoading(true);
 
     try {
-      // Create hash from entered password
-      const hashBuffer = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(masterPassword),
-      );
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const enteredPasswordHash = hashArray
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-
       // Fetch stored hash from database
       const { data, error } = await supabase
         .from("user_profiles")
@@ -89,14 +126,38 @@ export default function VaultUnlock({ session, onUnlock }) {
         throw new Error("Failed to retrieve vault data");
       }
 
+      // Create hash from entered password
+      const hashBuffer = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(masterPassword)
+      );
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      const enteredPasswordHash = hashArray.map(b => b.toString(16).padStart(2, "0")).join("");
+
       // Compare hashes
       if (enteredPasswordHash === data.master_password_hash) {
+        setFailedAttempts(0);
+        setLockoutSeconds(0);
         onUnlock(masterPassword);
       } else {
-        setError("Incorrect master password. Please try again.");
+        const newAttempts = failedAttempts + 1;
+        setFailedAttempts(newAttempts);
+
+        // Exponential backoff: 3 attempts → 5s, 4 → 15s, 5 → 30s, 6+ → 60s
+        let lockout = 0;
+        if (newAttempts >= 6) lockout = 60;
+        else if (newAttempts === 5) lockout = 30;
+        else if (newAttempts === 4) lockout = 15;
+        else if (newAttempts === 3) lockout = 5;
+
+        if (lockout > 0) {
+          setLockoutSeconds(lockout);
+          setError(`Too many failed attempts. Wait ${lockout}s to try again.`);
+        } else {
+          setError(`Incorrect master password. (${3 - newAttempts} attempts left)`);
+        }
       }
-    } catch (err) {
-      console.error("Vault unlock error:", err);
+    } catch {
       setError("Failed to unlock vault. Please try again.");
     } finally {
       setLoading(false);
@@ -166,6 +227,16 @@ export default function VaultUnlock({ session, onUnlock }) {
           >
             <Lock size={18} />
             {loading ? "Verifying..." : "Unlock Vault"}
+          </button>
+
+          {/* Back to Login */}
+          <button
+            type="button"
+            onClick={handleBackToLogin}
+            className="w-full mt-2 text-gray-400 hover:text-white text-sm flex items-center justify-center gap-2 py-2 rounded-lg hover:bg-gray-700 transition-colors"
+          >
+            <LogOut size={15} />
+            Back to Login
           </button>
         </form>
 

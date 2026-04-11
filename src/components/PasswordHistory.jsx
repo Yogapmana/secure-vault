@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 
 export default function PasswordHistory({
-  masterPassword,
+  masterKeyMaterial,
   passwordId,
   isOpen,
   onClose,
@@ -57,7 +57,7 @@ export default function PasswordHistory({
     }
 
     try {
-      const decrypted = await decryptData(encryptedPassword, masterPassword);
+      const decrypted = await decryptData(encryptedPassword, masterKeyMaterial);
       setDecryptedPasswords((prev) => ({ ...prev, [id]: decrypted }));
       setShowPasswordId(id);
     } catch (err) {
@@ -66,14 +66,21 @@ export default function PasswordHistory({
   };
 
   const handleRestore = async (historyItem) => {
-    if (!confirm("Restore this password? Current password will be added to history.")) {
+    if (
+      !confirm(
+        "Restore this password? Current password will be added to history.",
+      )
+    ) {
       return;
     }
 
     try {
-      const { error } = await supabase.from("passwords").update({
-        encrypted_password: historyItem.encrypted_password,
-      }).eq("id", passwordId);
+      const { error } = await supabase
+        .from("passwords")
+        .update({
+          encrypted_password: historyItem.encrypted_password,
+        })
+        .eq("id", passwordId);
 
       if (error) throw error;
 
@@ -221,7 +228,9 @@ export default function PasswordHistory({
                       </span>
                       <div className="flex gap-1 ml-2">
                         <button
-                          onClick={() => handleDecrypt(item.id, item.encrypted_password)}
+                          onClick={() =>
+                            handleDecrypt(item.id, item.encrypted_password)
+                          }
                           className="p-1 text-gray-400 hover:text-purple-500 transition-colors"
                           title={showPasswordId === item.id ? "Hide" : "Show"}
                         >
