@@ -7,12 +7,17 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE PRIMARY KEY,
   master_password_hash TEXT NOT NULL,
   master_password_salt TEXT,
+  encrypted_vault_key TEXT, -- NEW: Vault Key encrypted with Master Key
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- MIGRATION: Add encrypted_vault_key to existing user_profiles
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS encrypted_vault_key TEXT;
 
 -- 2. Add missing columns to passwords table (if they don't exist)
 ALTER TABLE passwords ADD COLUMN IF NOT EXISTS notes TEXT;
 ALTER TABLE passwords ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE passwords ADD COLUMN IF NOT EXISTS encrypted_data TEXT; -- NEW: Cipher string for Zero-Knowledge
 
 -- MIGRATION: PBKDF2 verification-hash upgrade (replaces bare SHA-256)
 -- This column stores the per-user random salt used by PBKDF2-HMAC-SHA256

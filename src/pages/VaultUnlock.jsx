@@ -1,7 +1,12 @@
 import { useState, useEffect } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { Lock, Eye, EyeOff, Shield, LogOut } from "lucide-react";
+import { Lock, Eye, EyeOff, Shield, LogOut, AlertTriangle } from "lucide-react";
 import SetMasterPassword from "./SetMasterPassword";
+import {
+  hashMasterPasswordForVerification,
+  deriveMasterKey,
+  decryptVaultKey,
+} from "../lib/crypto";
 
 export default function VaultUnlock({ session, onUnlock }) {
   const [masterPassword, setMasterPassword] = useState("");
@@ -11,38 +16,71 @@ export default function VaultUnlock({ session, onUnlock }) {
   const [hasMasterPassword, setHasMasterPassword] = useState(null);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockoutSeconds, setLockoutSeconds] = useState(0);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
 
   // Check if user has a master password hash stored
   useEffect(() => {
     const checkMasterPasswordSetup = async () => {
-      const { data, error } = await supabase
-        .from("user_profiles")
-        .select("master_password_hash") // salt is only needed at unlock time
-        .eq("user_id", session.user.id)
-        .single();
-
-      if (error) {
-        if (error.code === "PGRST116") {
-          // No profile row at all — user needs to set a master password
-          setHasMasterPassword(false);
-        } else {
-          // Any other error (e.g. missing column, network issue):
-          // show an error but do NOT redirect to SetMasterPassword
-          setError("Failed to verify vault setup. Please try again.");
-          // leave hasMasterPassword as null → loading screen stays visible
-          // with the error message shown below it
-        }
-      } else {
-        setHasMasterPassword(!!data?.master_password_hash);
+      // Get the freshest user data from GoTrue API to prevent stale token metadata
+      const { data: { user }, error } = await supabase.auth.getUser();
+      
+      if (error || !user) {
+        setError("Failed to verify vault setup. Please try again.");
+        setHasMasterPassword(false); // Default to set master password screen
+        return;
       }
+      
+      const meta = user.user_metadata || {};
+      setHasMasterPassword(!!meta.master_password_hash);
     };
 
     checkMasterPasswordSetup();
   }, [session.user.id]);
 
-  const handleMasterPasswordSet = (password) => {
-    // Master password was just set, now unlock
-    onUnlock(password);
+  const handleMasterPasswordSet = (vaultKey) => {
+    // Master password was just set and key derived, now unlock
+    onUnlock(vaultKey);
+  };
+
+  const handleResetVault = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      // 1. Delete all passwords
+      const { error: passError } = await supabase
+        .from("passwords")
+        .delete()
+        .eq("user_id", session.user.id);
+
+      if (passError) throw passError;
+
+      // 2. Delete all categories
+      const { error: catError } = await supabase
+        .from("categories")
+        .delete()
+        .eq("user_id", session.user.id);
+
+      if (catError) throw catError;
+
+      // 3. Clear user_metadata cryptographic values
+      const { error: metaError } = await supabase.auth.updateUser({
+        data: {
+          master_password_hash: null,
+          master_password_salt: null,
+          encrypted_vault_key: null,
+        }
+      });
+      if (metaError) throw metaError;
+
+      // Reset the local state to trigger SetMasterPassword view
+      setHasMasterPassword(false);
+      setShowResetConfirm(false);
+    } catch (err) {
+      console.error(err);
+      setError("Failed to reset vault. Please try again.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   // Countdown timer for lockout
@@ -108,37 +146,51 @@ export default function VaultUnlock({ session, onUnlock }) {
 
     // Check if locked out
     if (lockoutSeconds > 0) {
-      setError(`Too many failed attempts. Wait ${lockoutSeconds}s to try again.`);
+      setError(
+        `Too many failed attempts. Wait ${lockoutSeconds}s to try again.`,
+      );
       return;
     }
 
     setLoading(true);
 
     try {
-      // Fetch stored hash from database
-      const { data, error } = await supabase
-        .from("user_profiles")
-        .select("master_password_hash")
-        .eq("user_id", session.user.id)
-        .single();
+      // Get the freshest metadata straight from Auth
+      const { data: { user }, error } = await supabase.auth.getUser();
 
-      if (error) {
+      if (error || !user) {
         throw new Error("Failed to retrieve vault data");
       }
 
-      // Create hash from entered password
-      const hashBuffer = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(masterPassword)
+      const meta = user.user_metadata || {};
+
+      if (!meta.master_password_salt || !meta.encrypted_vault_key) {
+        throw new Error(
+          "Legacy account detected. Please click 'Reset Vault' to upgrade to Zero-Knowledge architecture.",
+        );
+      }
+
+      // Hash entered password using PBKDF2
+      const enteredPasswordHash = await hashMasterPasswordForVerification(
+        masterPassword,
+        meta.master_password_salt,
       );
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const enteredPasswordHash = hashArray.map(b => b.toString(16).padStart(2, "0")).join("");
 
       // Compare hashes
-      if (enteredPasswordHash === data.master_password_hash) {
+      if (enteredPasswordHash === meta.master_password_hash) {
+        // Correct password! Now derive MK and decrypt VK
+        const masterKey = await deriveMasterKey(
+          masterPassword,
+          session.user.email,
+        );
+        const vaultKey = await decryptVaultKey(
+          meta.encrypted_vault_key,
+          masterKey,
+        );
+
         setFailedAttempts(0);
         setLockoutSeconds(0);
-        onUnlock(masterPassword);
+        onUnlock(vaultKey); // Pass the AES-GCM Vault Key to the Dashboard
       } else {
         const newAttempts = failedAttempts + 1;
         setFailedAttempts(newAttempts);
@@ -154,11 +206,14 @@ export default function VaultUnlock({ session, onUnlock }) {
           setLockoutSeconds(lockout);
           setError(`Too many failed attempts. Wait ${lockout}s to try again.`);
         } else {
-          setError(`Incorrect master password. (${3 - newAttempts} attempts left)`);
+          setError(
+            `Incorrect master password. (${3 - newAttempts} attempts left)`,
+          );
         }
       }
-    } catch {
-      setError("Failed to unlock vault. Please try again.");
+    } catch (err) {
+      console.error(err);
+      setError(err.message || "Failed to unlock vault. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -239,6 +294,55 @@ export default function VaultUnlock({ session, onUnlock }) {
             Back to Login
           </button>
         </form>
+
+        {/* Reset Vault Section */}
+        <div className="mt-8 pt-6 border-t border-gray-700 text-center">
+          {showResetConfirm ? (
+            <div className="bg-red-900/20 border border-red-700 rounded-lg p-4 text-left">
+              <div className="flex items-start gap-3 mb-3">
+                <AlertTriangle
+                  size={24}
+                  className="text-red-400 shrink-0 mt-1"
+                />
+                <p className="text-red-200 text-sm font-semibold">
+                  Are you absolutely sure? This will PERMANENTLY DELETE all your
+                  passwords, categories, and history. This action cannot be
+                  undone.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowResetConfirm(false)}
+                  className="flex-1 bg-gray-700 hover:bg-gray-600 text-white font-medium py-2 rounded-lg transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetVault}
+                  disabled={loading}
+                  className="flex-1 bg-red-600 hover:bg-red-700 text-white font-medium py-2 rounded-lg transition-colors flex justify-center items-center gap-2 disabled:opacity-50"
+                >
+                  {loading ? "Deleting..." : "Yes, Delete Everything"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <p className="text-gray-500 text-xs mb-2">
+                Forgot your password or need to upgrade a legacy account?
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowResetConfirm(true)}
+                className="text-red-400 hover:text-red-300 text-sm underline transition-colors"
+              >
+                Reset Vault (Deletes All Data)
+              </button>
+            </>
+          )}
+        </div>
 
         {/* Footer */}
         <p className="text-center text-gray-500 text-xs mt-6">

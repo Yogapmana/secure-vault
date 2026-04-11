@@ -1,16 +1,11 @@
 import { useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import {
-  generateVerificationSalt,
-  hashMasterPasswordForVerification,
-} from "../lib/crypto";
-import {
   Lock,
   Mail,
   UserPlus,
   LogIn,
   AlertCircle,
-  Shield,
   Smartphone,
   Check,
 } from "lucide-react";
@@ -21,11 +16,8 @@ export default function Auth() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [masterPassword, setMasterPassword] = useState("");
-  const [confirmMasterPassword, setConfirmMasterPassword] = useState("");
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
-  const [step, setStep] = useState(1); // 1 = auth, 2 = master password (registration only)
 
   // MFA states
   const [mfaRequired, setMfaRequired] = useState(false);
@@ -40,38 +32,23 @@ export default function Auth() {
     setSuccessMessage("");
 
     // Validation for registration
-    if (isRegister && step === 1) {
-      if (password.length < 8) {
-        setError("Password must be at least 8 characters long");
+    if (isRegister) {
+      if (password.length < 12) {
+        setError("Password must be at least 12 characters long");
         return;
       }
       if (password !== confirmPassword) {
         setError("Passwords do not match");
         return;
       }
-      // Move to master password step
-      setStep(2);
-      return;
     }
 
     setLoading(true);
 
     try {
-      if (isRegister && step === 2) {
-        // Validate master password
-        if (masterPassword.length < 8) {
-          setError("Master Password must be at least 8 characters long");
-          setLoading(false);
-          return;
-        }
-        if (masterPassword !== confirmMasterPassword) {
-          setError("Master Passwords do not match");
-          setLoading(false);
-          return;
-        }
-
+      if (isRegister) {
         // Create Supabase account
-        const { data: authData, error: authError } = await supabase.auth.signUp(
+        const { error: authError } = await supabase.auth.signUp(
           {
             email,
             password,
@@ -82,38 +59,13 @@ export default function Auth() {
         );
         if (authError) throw authError;
 
-        // If account created successfully, store master password hash
-        if (authData.user) {
-          // Derive a salted PBKDF2 verification hash (replaces bare SHA-256)
-          const saltBase64 = generateVerificationSalt();
-          const masterPasswordHash = await hashMasterPasswordForVerification(
-            masterPassword,
-            saltBase64,
-          );
-
-          // Store both the hash and its salt in user_profiles table
-          const { error: profileError } = await supabase
-            .from("user_profiles")
-            .insert({
-              user_id: authData.user.id,
-              master_password_hash: masterPasswordHash,
-              master_password_salt: saltBase64,
-            });
-
-          if (profileError) {
-            // Account created but profile insert failed silently
-          }
-        }
-
         setSuccessMessage(
-          "Registration successful! Check your email to confirm your account.",
+          "Registration successful! Check your email to confirm your account, or log in if confirmation is disabled.",
         );
         setEmail("");
         setPassword("");
         setConfirmPassword("");
-        setMasterPassword("");
-        setConfirmMasterPassword("");
-        setStep(1);
+        setIsRegister(false);
       } else {
         // LOGIN FLOW
         const { error } = await supabase.auth.signInWithPassword({
@@ -147,13 +99,6 @@ export default function Auth() {
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleBackToAuth = () => {
-    setStep(1);
-    setError("");
-    setMasterPassword("");
-    setConfirmMasterPassword("");
   };
 
   const handleTotpVerify = async () => {
@@ -232,165 +177,74 @@ export default function Auth() {
 
         {/* Auth Form */}
         <form onSubmit={handleAuthSubmit} className="space-y-4">
-          {isRegister && step === 2 ? (
-            // Master Password Step
-            <>
-              <div className="bg-blue-900/20 border border-blue-700/50 rounded-lg p-3 mb-4">
-                <div className="flex items-start gap-2">
-                  <Shield size={18} className="text-blue-400 mt-0.5 shrink-0" />
-                  <p className="text-blue-300 text-xs text-left">
-                    <strong>Step 2/2:</strong> Set your Master Password. This is
-                    the ONLY key to unlock your vault. It cannot be recovered if
-                    forgotten!
-                  </p>
-                </div>
-              </div>
+          {/* Auth Step (Email/Password) */}
+          <div className="relative">
+            <Mail
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
+              size={20}
+            />
+            <input
+              type="email"
+              placeholder="Email address"
+              className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
 
-              <div className="relative">
-                <Lock
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
-                  size={20}
-                />
-                <input
-                  type="password"
-                  placeholder="Master Password (min 8 characters)"
-                  className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
-                  value={masterPassword}
-                  onChange={(e) => setMasterPassword(e.target.value)}
-                  required
-                />
-              </div>
+          <div className="relative">
+            <Lock
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
+              size={20}
+            />
+            <input
+              type="password"
+              placeholder="Password"
+              className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
 
-              <div className="relative">
-                <Lock
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
-                  size={20}
-                />
-                <input
-                  type="password"
-                  placeholder="Confirm Master Password"
-                  className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
-                  value={confirmMasterPassword}
-                  onChange={(e) => setConfirmMasterPassword(e.target.value)}
-                  required
-                />
-              </div>
-
-              <div className="bg-yellow-900/20 border border-yellow-700/50 rounded-lg p-3">
-                <p className="text-yellow-200 text-xs">
-                  <strong>⚠️ Critical:</strong> If you forget this password, you
-                  will LOSE ALL your saved passwords forever. There is NO
-                  recovery option!
-                </p>
-              </div>
-
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={handleBackToAuth}
-                  className="flex-1 bg-gray-700 hover:bg-gray-600 text-white font-semibold py-3 rounded-lg transition-colors"
-                >
-                  Back
-                </button>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="flex-1 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-600 disabled:cursor-not-allowed text-white font-semibold py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
-                >
-                  {loading ? (
-                    <>
-                      <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      Creating...
-                    </>
-                  ) : (
-                    <>
-                      <Shield size={18} /> Create Vault
-                    </>
-                  )}
-                </button>
-              </div>
-            </>
-          ) : (
-            // Auth Step (Email/Password)
-            <>
-              <div className="relative">
-                <Mail
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
-                  size={20}
-                />
-                <input
-                  type="email"
-                  placeholder="Email address"
-                  className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                />
-              </div>
-
-              <div className="relative">
-                <Lock
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
-                  size={20}
-                />
-                <input
-                  type="password"
-                  placeholder="Password"
-                  className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                />
-              </div>
-
-              {isRegister && (
-                <div className="relative">
-                  <Lock
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
-                    size={20}
-                  />
-                  <input
-                    type="password"
-                    placeholder="Confirm password"
-                    className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    required
-                  />
-                </div>
-              )}
-
-              {isRegister && (
-                <div className="bg-blue-900/20 border border-blue-700/50 rounded-lg p-3">
-                  <p className="text-blue-300 text-xs">
-                    <strong>Step 1/2:</strong> Create your account. Next, you'll
-                    set your Master Password.
-                  </p>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full bg-purple-600 hover:bg-purple-700 disabled:bg-gray-600 disabled:cursor-not-allowed text-white font-semibold py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
-              >
-                {loading ? (
-                  <>
-                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    Processing...
-                  </>
-                ) : isRegister ? (
-                  <>
-                    <UserPlus size={18} /> Next: Set Master Password
-                  </>
-                ) : (
-                  <>
-                    <LogIn size={18} /> Login
-                  </>
-                )}
-              </button>
-            </>
+          {isRegister && (
+            <div className="relative">
+              <Lock
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
+                size={20}
+              />
+              <input
+                type="password"
+                placeholder="Confirm password"
+                className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                required
+              />
+            </div>
           )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full bg-purple-600 hover:bg-purple-700 disabled:bg-gray-600 disabled:cursor-not-allowed text-white font-semibold py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
+          >
+            {loading ? (
+              <>
+                <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                Processing...
+              </>
+            ) : isRegister ? (
+              <>
+                <UserPlus size={18} /> Register
+              </>
+            ) : (
+              <>
+                <LogIn size={18} /> Login
+              </>
+            )}
+          </button>
         </form>
 
         {/* MFA Verification Screen */}
@@ -437,9 +291,6 @@ export default function Auth() {
                 setError("");
                 setSuccessMessage("");
                 setConfirmPassword("");
-                setMasterPassword("");
-                setConfirmMasterPassword("");
-                setStep(1);
               }}
               className="text-purple-400 hover:text-purple-300 text-sm font-medium transition-colors"
             >

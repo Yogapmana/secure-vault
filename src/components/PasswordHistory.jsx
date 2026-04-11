@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { decryptData } from "../lib/crypto";
+import { decryptItem } from "../lib/crypto";
 import {
   History,
   RotateCcw,
@@ -57,11 +57,13 @@ export default function PasswordHistory({
     }
 
     try {
-      const decrypted = await decryptData(encryptedPassword, masterKeyMaterial);
-      setDecryptedPasswords((prev) => ({ ...prev, [id]: decrypted }));
+      const decrypted = await decryptItem(encryptedPassword, masterKeyMaterial);
+      // Since it now returns an object, we want to show the password field
+      setDecryptedPasswords((prev) => ({ ...prev, [id]: decrypted.password || "No password" }));
       setShowPasswordId(id);
     } catch (err) {
       console.error("Failed to decrypt:", err);
+      setDecryptedPasswords((prev) => ({ ...prev, [id]: "Decryption Error" }));
     }
   };
 
@@ -78,7 +80,7 @@ export default function PasswordHistory({
       const { error } = await supabase
         .from("passwords")
         .update({
-          encrypted_password: historyItem.encrypted_password,
+          encrypted_data: historyItem.encrypted_password,
         })
         .eq("id", passwordId);
 

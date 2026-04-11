@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { supabase } from "./lib/supabaseClient";
-import { importMasterKey } from "./lib/crypto";
 import Auth from "./pages/Auth";
 import Dashboard from "./pages/Dashboard";
 import VaultUnlock from "./pages/VaultUnlock";
@@ -35,11 +34,9 @@ function App() {
     return (
       <VaultUnlock
         session={session}
-        onUnlock={async (password) => {
-          const key = await importMasterKey(password);
-          setMasterKeyMaterial(key);
+        onUnlock={(vaultKey) => {
+          setMasterKeyMaterial(vaultKey);
           setVaultUnlocked(true);
-          // 'password' string falls out of scope and can be GC'd
         }}
       />
     );

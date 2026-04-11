@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { encryptData, decryptData } from "../lib/crypto";
+import { encryptItem, decryptItem } from "../lib/crypto";
 import {
   Plus,
   Eye,
@@ -23,7 +23,7 @@ import ImportExport from "../components/ImportExport";
 import PasswordHistory from "../components/PasswordHistory";
 import TwoFactorAuth from "../components/TwoFactorAuth";
 
-export default function Dashboard({ session, masterKeyMaterial }) {
+export default function Dashboard({ session, masterKeyMaterial, onLock }) {
   const [vaultItems, setVaultItems] = useState([]);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -63,16 +63,76 @@ export default function Dashboard({ session, masterKeyMaterial }) {
 
     if (passError) {
       // Failed to fetch passwords
+      console.error(passError);
     } else {
-      setVaultItems(passwords);
+      // Decrypt all items client-side
+      const decryptedPasswords = await Promise.all(
+        (passwords || []).map(async (item) => {
+          if (item.encrypted_data) {
+            try {
+              const decrypted = await decryptItem(item.encrypted_data, masterKeyMaterial);
+              return {
+                ...item,
+                title: decrypted.title || "Untitled",
+                username: decrypted.username || "",
+                password: decrypted.password || "",
+                site_url: decrypted.url || "",
+                category: decrypted.category || "General",
+                notes: decrypted.notes || "",
+              };
+            } catch (e) {
+              console.error("Failed to decrypt item", item.id, e);
+              return { ...item, title: "Decryption Error", category: "Error" };
+            }
+          }
+          // Fallback for old plaintext records (if not migrated)
+          return item;
+        })
+      );
+      setVaultItems(decryptedPasswords);
     }
 
     if (catError) {
       // Failed to fetch categories
+      console.error(catError);
     } else {
       setCategories(cats || []);
     }
   };
+
+  // Auto-lock feature
+  useEffect(() => {
+    if (!onLock) return;
+    
+    let inactivityTimer;
+    
+    const resetTimer = () => {
+      clearTimeout(inactivityTimer);
+      // Lock vault after 15 minutes of inactivity
+      inactivityTimer = setTimeout(() => {
+        onLock();
+      }, 15 * 60 * 1000); 
+    };
+
+    // Events that reset the timer
+    const events = ['mousedown', 'mousemove', 'keypress', 'scroll', 'touchstart'];
+    
+    // Attach event listeners
+    events.forEach(event => {
+      document.addEventListener(event, resetTimer);
+    });
+    
+    // Initialize timer
+    resetTimer();
+
+    // Cleanup
+    return () => {
+      clearTimeout(inactivityTimer);
+      events.forEach(event => {
+        document.removeEventListener(event, resetTimer);
+      });
+    };
+  }, [onLock]);
 
   useEffect(() => {
     fetchData();
@@ -121,15 +181,25 @@ export default function Dashboard({ session, masterKeyMaterial }) {
     setLoading(true);
 
     try {
-      const encrypted = await encryptData(formData.password, masterKeyMaterial);
+      const dataObj = {
+        title: formData.title,
+        username: formData.username,
+        password: formData.password,
+        url: formData.url,
+        category: formData.category,
+        notes: formData.notes,
+      };
+      
+      const cipherString = await encryptItem(dataObj, masterKeyMaterial);
 
       if (editingId) {
         // Get current password and save to history before updating
         const currentItem = vaultItems.find((item) => item.id === editingId);
         if (currentItem) {
+          // Store old cipher string in history
           await supabase.from("password_history").insert({
             password_id: editingId,
-            encrypted_password: currentItem.encrypted_password,
+            encrypted_password: currentItem.encrypted_data || currentItem.encrypted_password,
             changed_at: new Date().toISOString(),
           });
         }
@@ -138,12 +208,8 @@ export default function Dashboard({ session, masterKeyMaterial }) {
         const { error } = await supabase
           .from("passwords")
           .update({
-            title: formData.title,
-            username: formData.username,
-            encrypted_password: encrypted,
-            site_url: formData.url,
-            category: formData.category,
-            notes: formData.notes,
+            encrypted_data: cipherString,
+            encrypted_password: "migrated" // Keep old columns satisfied
           })
           .eq("id", editingId);
 
@@ -153,12 +219,8 @@ export default function Dashboard({ session, masterKeyMaterial }) {
         // Insert new
         const { error } = await supabase.from("passwords").insert({
           user_id: session.user.id,
-          title: formData.title,
-          username: formData.username,
-          encrypted_password: encrypted,
-          site_url: formData.url,
-          category: formData.category,
-          notes: formData.notes,
+          encrypted_data: cipherString,
+          encrypted_password: "migrated", // Dummy value to bypass any NOT NULL constraints on old schema
         });
 
         if (error) throw error;
@@ -174,26 +236,17 @@ export default function Dashboard({ session, masterKeyMaterial }) {
   };
 
   // Edit item
-  const handleEdit = async (item) => {
-    try {
-      const decrypted = await decryptData(
-        item.encrypted_password,
-        masterKeyMaterial,
-      );
-      setFormData({
-        title: item.title,
-        username: item.username || "",
-        password: decrypted,
-        url: item.site_url || "",
-        category: item.category || "General",
-        notes: item.notes || "",
-      });
-      setEditingId(item.id);
-      setShowForm(true);
-    } catch (error) {
-      console.error("Error decrypting:", error);
-      alert("Failed to decrypt password");
-    }
+  const handleEdit = (item) => {
+    setFormData({
+      title: item.title,
+      username: item.username || "",
+      password: item.password || "",
+      url: item.site_url || "",
+      category: item.category || "General",
+      notes: item.notes || "",
+    });
+    setEditingId(item.id);
+    setShowForm(true);
   };
 
   // Delete item
@@ -455,7 +508,6 @@ export default function Dashboard({ session, masterKeyMaterial }) {
             <VaultItem
               key={item.id}
               item={item}
-              masterKeyMaterial={masterKeyMaterial}
               showPassword={showPasswordId === item.id}
               onTogglePassword={() =>
                 setShowPasswordId(showPasswordId === item.id ? null : item.id)
@@ -492,7 +544,6 @@ export default function Dashboard({ session, masterKeyMaterial }) {
 // Vault Item Component
 function VaultItem({
   item,
-  masterKeyMaterial,
   showPassword,
   onTogglePassword,
   onCopy,
@@ -501,37 +552,6 @@ function VaultItem({
   onDelete,
   onViewHistory,
 }) {
-  const [decryptedPassword, setDecryptedPassword] = useState("");
-  const [decrypting, setDecrypting] = useState(false);
-
-  const handleDecrypt = async () => {
-    if (!showPassword || decryptedPassword) return;
-
-    setDecrypting(true);
-    try {
-      const decrypted = await decryptData(
-        item.encrypted_password,
-        masterKeyMaterial,
-      );
-      setDecryptedPassword(decrypted);
-    } catch (err) {
-      console.error("Decryption failed:", err);
-      setDecryptedPassword("Error decrypting");
-    } finally {
-      setDecrypting(false);
-    }
-  };
-
-  useEffect(() => {
-    if (showPassword && !decryptedPassword) {
-      handleDecrypt();
-    } else if (!showPassword) {
-      setDecryptedPassword("");
-      setDecrypting(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showPassword, item.encrypted_password, masterKeyMaterial]);
-
   return (
     <div className="bg-gray-800 border border-gray-700 rounded-xl p-5 hover:border-gray-600 transition-colors">
       <div className="flex justify-between items-start mb-3">
@@ -601,11 +621,7 @@ function VaultItem({
         <div className="flex-1">
           <span className="text-gray-400 text-sm mr-2">Password:</span>
           <span className="font-mono text-gray-200">
-            {decrypting
-              ? "Decrypting..."
-              : showPassword
-                ? decryptedPassword
-                : "••••••••••••"}
+            {showPassword ? item.password : "••••••••••••"}
           </span>
         </div>
         <div className="flex gap-1">
@@ -618,7 +634,7 @@ function VaultItem({
           </button>
           {showPassword && (
             <button
-              onClick={() => onCopy(decryptedPassword, `pass-${item.id}`)}
+              onClick={() => onCopy(item.password, `pass-${item.id}`)}
               className="p-2 text-gray-400 hover:text-green-500 hover:bg-gray-700 rounded-lg transition-colors"
               title="Copy password"
             >

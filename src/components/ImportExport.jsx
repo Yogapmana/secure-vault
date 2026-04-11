@@ -7,7 +7,7 @@ import {
   CheckCircle,
   AlertCircle,
 } from "lucide-react";
-import { encryptData, decryptData } from "../lib/crypto";
+import { encryptItem } from "../lib/crypto";
 import { supabase } from "../lib/supabaseClient";
 
 export default function ImportExport({
@@ -35,22 +35,11 @@ export default function ImportExport({
         return;
       }
 
-      // Decrypt all passwords for export
+      // vaultItems are already decrypted in Dashboard state
       const csvRows = [];
       csvRows.push("Title,Username,Password,URL,Category,Notes,Created At");
 
       for (const item of vaultItems) {
-        let decryptedPassword = "";
-        try {
-          decryptedPassword = await decryptData(
-            item.encrypted_password,
-            masterKeyMaterial,
-          );
-        } catch {
-          console.error("Failed to decrypt:", item.title);
-          decryptedPassword = "[DECRYPT_FAILED]";
-        }
-
         // Escape CSV fields
         const escapeField = (field) => {
           if (!field) return "";
@@ -65,7 +54,7 @@ export default function ImportExport({
           [
             escapeField(item.title),
             escapeField(item.username),
-            escapeField(decryptedPassword),
+            escapeField(item.password || "[DECRYPT_FAILED]"),
             escapeField(item.site_url),
             escapeField(item.category),
             escapeField(item.notes),
@@ -203,16 +192,20 @@ export default function ImportExport({
         }
 
         try {
-          const encrypted = await encryptData(password, masterKeyMaterial);
+          const dataObj = {
+            title,
+            username: obj.username || obj.email || "",
+            password: password,
+            url: obj.url || obj.site_url || obj.website || "",
+            category: obj.category || "Imported",
+            notes: obj.notes || ""
+          };
+          
+          const encrypted = await encryptItem(dataObj, masterKeyMaterial);
 
           const { error } = await supabase.from("passwords").insert({
             user_id: session.user.id,
-            title,
-            username: obj.username || obj.email || "",
-            encrypted_password: encrypted,
-            site_url: obj.url || obj.site_url || obj.website || "",
-            category: obj.category || "Imported",
-            notes: obj.notes || "",
+            encrypted_data: encrypted,
           });
 
           if (error) {
