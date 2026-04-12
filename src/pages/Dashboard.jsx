@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { encryptItem, decryptItem } from "../lib/crypto";
 import {
@@ -15,7 +15,6 @@ import {
   Folder,
   Sparkles,
   History,
-  Settings,
 } from "lucide-react";
 import PasswordGenerator from "../components/PasswordGenerator";
 import CategoriesManager from "../components/CategoriesManager";
@@ -23,12 +22,28 @@ import ImportExport from "../components/ImportExport";
 import PasswordHistory from "../components/PasswordHistory";
 import TwoFactorAuth from "../components/TwoFactorAuth";
 
+/**
+ * Validate a URL string. Only http: and https: protocols are allowed.
+ */
+function isValidUrl(urlString) {
+  try {
+    const url = new URL(urlString);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export default function Dashboard({ session, masterKeyMaterial, onLock }) {
+  // Store only encrypted data — never plaintext passwords in React state
   const [vaultItems, setVaultItems] = useState([]);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
+
+  // On-demand decrypted fields: { [itemId]: { password, username, ... } }
+  const [decryptedCache, setDecryptedCache] = useState({});
 
   // Form state
   const [showForm, setShowForm] = useState(false);
@@ -49,8 +64,15 @@ export default function Dashboard({ session, masterKeyMaterial, onLock }) {
   const [showHistory, setShowHistory] = useState(false);
   const [historyItemId, setHistoryItemId] = useState(null);
 
-  // Fetch passwords and categories
-  const fetchData = async () => {
+  // Keep masterKeyMaterial in a ref so fetchData never goes stale
+  const vaultKeyRef = useRef(masterKeyMaterial);
+  useEffect(() => {
+    vaultKeyRef.current = masterKeyMaterial;
+  }, [masterKeyMaterial]);
+
+  // Fetch passwords and categories — decrypts metadata (title, category, etc)
+  // but NOT passwords. Passwords stay encrypted until user reveals them.
+  const fetchData = useCallback(async () => {
     const { data: passwords, error: passError } = await supabase
       .from("passwords")
       .select("*")
@@ -62,43 +84,86 @@ export default function Dashboard({ session, masterKeyMaterial, onLock }) {
       .order("created_at", { ascending: true });
 
     if (passError) {
-      // Failed to fetch passwords
       console.error(passError);
     } else {
-      // Decrypt all items client-side
-      const decryptedPasswords = await Promise.all(
+      const key = vaultKeyRef.current;
+      const itemsWithMetadata = await Promise.all(
         (passwords || []).map(async (item) => {
-          if (item.encrypted_data) {
+          if (item.encrypted_data && key) {
             try {
-              const decrypted = await decryptItem(item.encrypted_data, masterKeyMaterial);
+              const decrypted = await decryptItem(item.encrypted_data, key);
               return {
                 ...item,
                 title: decrypted.title || "Untitled",
-                username: decrypted.username || "",
-                password: decrypted.password || "",
-                site_url: decrypted.url || "",
                 category: decrypted.category || "General",
+                username: decrypted.username || "",
+                site_url: decrypted.url || "",
                 notes: decrypted.notes || "",
+                password: "", // Keep encrypted — decrypt on-demand only
+                _encrypted: true,
               };
             } catch (e) {
-              console.error("Failed to decrypt item", item.id, e);
+              console.error("Failed to decrypt metadata for item", item.id, e);
               return { ...item, title: "Decryption Error", category: "Error" };
             }
           }
-          // Fallback for old plaintext records (if not migrated)
           return item;
         })
       );
-      setVaultItems(decryptedPasswords);
+      setVaultItems(itemsWithMetadata);
+      setDecryptedCache({});
     }
 
     if (catError) {
-      // Failed to fetch categories
       console.error(catError);
     } else {
       setCategories(cats || []);
     }
-  };
+  }, []);
+
+  // Decrypt the password field of a single item on demand
+  const decryptItemOnDemand = useCallback(async (item) => {
+    if (!item._encrypted || !item.encrypted_data) return item;
+
+    const key = vaultKeyRef.current;
+    if (!key) return item;
+
+    try {
+      const decrypted = await decryptItem(item.encrypted_data, key);
+      return {
+        ...item,
+        password: decrypted.password || "",
+      };
+    } catch (e) {
+      console.error("Failed to decrypt password for item", item.id, e);
+      return { ...item, password: "[Decryption Error]" };
+    }
+  }, []);
+
+  // Toggle password visibility — decrypts on first reveal
+  const handleTogglePassword = useCallback(async (item) => {
+    const isVisible = showPasswordId === item.id;
+
+    if (isVisible) {
+      setShowPasswordId(null);
+      return;
+    }
+
+    setShowPasswordId(item.id);
+
+    // If already decrypted in cache, skip
+    if (decryptedCache[item.id]) return;
+
+    const decrypted = await decryptItemOnDemand(item);
+    setDecryptedCache((prev) => ({ ...prev, [item.id]: decrypted }));
+  }, [showPasswordId, decryptedCache, decryptItemOnDemand]);
+
+  // Get display data for an item — uses cached password if available
+  const getDisplayItem = useCallback((item) => {
+    const cached = decryptedCache[item.id];
+    if (cached) return cached;
+    return item; // Already has title, category, username from fetchData
+  }, [decryptedCache]);
 
   // Auto-lock feature
   useEffect(() => {
@@ -162,15 +227,16 @@ export default function Dashboard({ session, masterKeyMaterial, onLock }) {
 
   // Filter items based on search and category
   const filteredItems = vaultItems.filter((item) => {
+    const display = getDisplayItem(item);
     const matchesSearch =
-      item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (item.username &&
-        item.username.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (item.site_url &&
-        item.site_url.toLowerCase().includes(searchQuery.toLowerCase()));
+      display.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (display.username &&
+        display.username.toLowerCase().includes(searchQuery.toLowerCase())) ||
+      (display.site_url &&
+        display.site_url.toLowerCase().includes(searchQuery.toLowerCase()));
 
     const matchesCategory =
-      selectedCategory === "All" || item.category === selectedCategory;
+      selectedCategory === "All" || display.category === selectedCategory;
 
     return matchesSearch && matchesCategory;
   });
@@ -235,15 +301,19 @@ export default function Dashboard({ session, masterKeyMaterial, onLock }) {
     }
   };
 
-  // Edit item
-  const handleEdit = (item) => {
+  // Edit item — decrypts if not already cached
+  const handleEdit = async (item) => {
+    const display = decryptedCache[item.id] || await decryptItemOnDemand(item);
+    if (!decryptedCache[item.id]) {
+      setDecryptedCache((prev) => ({ ...prev, [item.id]: display }));
+    }
     setFormData({
-      title: item.title,
-      username: item.username || "",
-      password: item.password || "",
-      url: item.site_url || "",
-      category: item.category || "General",
-      notes: item.notes || "",
+      title: display.title,
+      username: display.username || "",
+      password: display.password || "",
+      url: display.site_url || "",
+      category: display.category || "General",
+      notes: display.notes || "",
     });
     setEditingId(item.id);
     setShowForm(true);
@@ -305,7 +375,7 @@ export default function Dashboard({ session, masterKeyMaterial, onLock }) {
           <TwoFactorAuth session={session} />
           <ImportExport
             session={session}
-            masterKeyMaterial={masterKeyMaterial}
+            vaultKey={masterKeyMaterial}
             vaultItems={vaultItems}
             onImportSuccess={fetchData}
           />
@@ -504,14 +574,14 @@ export default function Dashboard({ session, masterKeyMaterial, onLock }) {
             </p>
           </div>
         ) : (
-          filteredItems.map((item) => (
+          filteredItems.map((item) => {
+            const display = getDisplayItem(item);
+            return (
             <VaultItem
               key={item.id}
-              item={item}
+              item={display}
               showPassword={showPasswordId === item.id}
-              onTogglePassword={() =>
-                setShowPasswordId(showPasswordId === item.id ? null : item.id)
-              }
+              onTogglePassword={() => handleTogglePassword(item)}
               onCopy={handleCopy}
               copiedField={copiedField}
               onEdit={() => handleEdit(item)}
@@ -521,14 +591,15 @@ export default function Dashboard({ session, masterKeyMaterial, onLock }) {
                 setShowHistory(true);
               }}
             />
-          ))
+            );
+          })
         )}
       </div>
 
       {/* Password History Modal */}
       {showHistory && (
         <PasswordHistory
-          masterKeyMaterial={masterKeyMaterial}
+          vaultKey={masterKeyMaterial}
           passwordId={historyItemId}
           isOpen={showHistory}
           onClose={() => {
@@ -578,7 +649,7 @@ function VaultItem({
               )}
             </div>
           )}
-          {item.site_url && !item.site_url.toLowerCase().startsWith("javascript:") && (
+          {item.site_url && isValidUrl(item.site_url) && (
             <p className="text-gray-400 text-sm mb-1">
               URL:{" "}
               <a

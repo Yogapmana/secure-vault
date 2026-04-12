@@ -14,8 +14,27 @@ export default function VaultUnlock({ session, onUnlock }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [hasMasterPassword, setHasMasterPassword] = useState(null);
-  const [failedAttempts, setFailedAttempts] = useState(0);
-  const [lockoutSeconds, setLockoutSeconds] = useState(0);
+  const [failedAttempts, setFailedAttempts] = useState(() => {
+    // Restore from sessionStorage on mount
+    try {
+      return parseInt(sessionStorage.getItem("vault_failed_attempts") || "0", 10);
+    } catch {
+      return 0;
+    }
+  });
+  const [lockoutSeconds, setLockoutSeconds] = useState(() => {
+    // Restore lockout timestamp from sessionStorage
+    try {
+      const lockoutUntil = sessionStorage.getItem("vault_lockout_until");
+      if (lockoutUntil) {
+        const remaining = Math.ceil((parseInt(lockoutUntil, 10) - Date.now()) / 1000);
+        return Math.max(0, remaining);
+      }
+    } catch {
+      // ignore
+    }
+    return 0;
+  });
   const [showResetConfirm, setShowResetConfirm] = useState(false);
 
   // Check if user has a master password hash stored
@@ -82,6 +101,32 @@ export default function VaultUnlock({ session, onUnlock }) {
       setLoading(false);
     }
   };
+
+  // Persist lockout state to sessionStorage (survives page reload)
+  useEffect(() => {
+    try {
+      if (failedAttempts > 0) {
+        sessionStorage.setItem("vault_failed_attempts", String(failedAttempts));
+      } else {
+        sessionStorage.removeItem("vault_failed_attempts");
+      }
+    } catch {
+      // sessionStorage unavailable — state still works in memory
+    }
+  }, [failedAttempts]);
+
+  useEffect(() => {
+    try {
+      if (lockoutSeconds > 0) {
+        const lockoutUntil = Date.now() + lockoutSeconds * 1000;
+        sessionStorage.setItem("vault_lockout_until", String(lockoutUntil));
+      } else {
+        sessionStorage.removeItem("vault_lockout_until");
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
+  }, [lockoutSeconds]);
 
   // Countdown timer for lockout
   useEffect(() => {
@@ -190,6 +235,13 @@ export default function VaultUnlock({ session, onUnlock }) {
 
         setFailedAttempts(0);
         setLockoutSeconds(0);
+        // Clear persisted lockout data
+        try {
+          sessionStorage.removeItem("vault_failed_attempts");
+          sessionStorage.removeItem("vault_lockout_until");
+        } catch {
+          // ignore
+        }
         onUnlock(vaultKey); // Pass the AES-GCM Vault Key to the Dashboard
       } else {
         const newAttempts = failedAttempts + 1;

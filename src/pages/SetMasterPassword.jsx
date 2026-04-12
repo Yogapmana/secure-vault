@@ -26,6 +26,12 @@ export default function SetMasterPassword({ session, onComplete }) {
   const [showResetConfirm, setShowResetConfirm] = useState(false);
 
   const handleBackToLogin = async () => {
+    try {
+      sessionStorage.removeItem("vault_failed_attempts");
+      sessionStorage.removeItem("vault_lockout_until");
+    } catch {
+      // ignore
+    }
     await supabase.auth.signOut();
   };
 

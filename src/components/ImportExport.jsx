@@ -7,12 +7,12 @@ import {
   CheckCircle,
   AlertCircle,
 } from "lucide-react";
-import { encryptItem } from "../lib/crypto";
+import { encryptItem, decryptItem } from "../lib/crypto";
 import { supabase } from "../lib/supabaseClient";
 
 export default function ImportExport({
   session,
-  masterKeyMaterial,
+  vaultKey,
   vaultItems,
   onImportSuccess,
 }) {
@@ -35,11 +35,24 @@ export default function ImportExport({
         return;
       }
 
-      // vaultItems are already decrypted in Dashboard state
+      // Decrypt items on-demand for export
       const csvRows = [];
       csvRows.push("Title,Username,Password,URL,Category,Notes,Created At");
 
       for (const item of vaultItems) {
+        let decryptedData;
+        if (item.encrypted_data) {
+          try {
+            decryptedData = await decryptItem(item.encrypted_data, vaultKey);
+          } catch (e) {
+            console.error("Failed to decrypt item during export:", item.id, e);
+            decryptedData = { title: item.title || "Untitled", password: "[DECRYPT_FAILED]" };
+          }
+        } else {
+          // Fallback for legacy plaintext items
+          decryptedData = item;
+        }
+
         // Escape CSV fields
         const escapeField = (field) => {
           if (!field) return "";
@@ -52,12 +65,12 @@ export default function ImportExport({
 
         csvRows.push(
           [
-            escapeField(item.title),
-            escapeField(item.username),
-            escapeField(item.password || "[DECRYPT_FAILED]"),
-            escapeField(item.site_url),
-            escapeField(item.category),
-            escapeField(item.notes),
+            escapeField(decryptedData.title || "Untitled"),
+            escapeField(decryptedData.username),
+            escapeField(decryptedData.password || "[DECRYPT_FAILED]"),
+            escapeField(decryptedData.url || decryptedData.site_url),
+            escapeField(decryptedData.category),
+            escapeField(decryptedData.notes),
             escapeField(item.created_at),
           ].join(","),
         );
@@ -75,7 +88,7 @@ export default function ImportExport({
 
       setStatus({
         type: "success",
-        message: `Exported ${vaultItems.length} passwords successfully!`,
+        message: `Exported ${csvRows.length - 1} passwords successfully!`,
       });
     } catch (err) {
       console.error("Export error:", err);
@@ -201,7 +214,7 @@ export default function ImportExport({
             notes: obj.notes || ""
           };
           
-          const encrypted = await encryptItem(dataObj, masterKeyMaterial);
+          const encrypted = await encryptItem(dataObj, vaultKey);
 
           const { error } = await supabase.from("passwords").insert({
             user_id: session.user.id,

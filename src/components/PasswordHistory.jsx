@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 
 export default function PasswordHistory({
-  masterKeyMaterial,
+  vaultKey,
   passwordId,
   isOpen,
   onClose,
@@ -57,8 +57,7 @@ export default function PasswordHistory({
     }
 
     try {
-      const decrypted = await decryptItem(encryptedPassword, masterKeyMaterial);
-      // Since it now returns an object, we want to show the password field
+      const decrypted = await decryptItem(encryptedPassword, vaultKey);
       setDecryptedPasswords((prev) => ({ ...prev, [id]: decrypted.password || "No password" }));
       setShowPasswordId(id);
     } catch (err) {
@@ -77,6 +76,29 @@ export default function PasswordHistory({
     }
 
     try {
+      // First, fetch the current password's encrypted_data to save in history
+      const { data: currentItem, error: fetchError } = await supabase
+        .from("passwords")
+        .select("encrypted_data")
+        .eq("id", passwordId)
+        .single();
+
+      if (fetchError) throw fetchError;
+
+      // Save current encrypted_data to history before overwriting
+      if (currentItem?.encrypted_data) {
+        const { error: historyError } = await supabase
+          .from("password_history")
+          .insert({
+            password_id: passwordId,
+            encrypted_password: currentItem.encrypted_data,
+            changed_at: new Date().toISOString(),
+          });
+
+        if (historyError) throw historyError;
+      }
+
+      // Now restore the old version
       const { error } = await supabase
         .from("passwords")
         .update({
